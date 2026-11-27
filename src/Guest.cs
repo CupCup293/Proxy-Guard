@@ -35,7 +35,7 @@ public static class Guest {
             File.WriteAllText(Path.Combine(distribution,"policies.json"),File.ReadAllText(@"C:\PG-App\policies.json").Replace("__PORT__",port.ToString()),new UTF8Encoding(false));
             Directory.CreateDirectory(@"C:\PG-Profile");
             if(!Isolated()||!Lease())throw new IOException("Проверка запуска не пройдена.");
-            firefox=Process.Start(Path.Combine(app,"firefox.exe"),@"-no-remote -new-instance -profile C:\PG-Profile about:blank");
+            firefox=Process.Start(Path.Combine(app,"firefox.exe"),@"-wait-for-browser -no-remote -new-instance -profile C:\PG-Profile about:blank");
             File.WriteAllText(Bus+@"\ready","1");
             var listener=proxy; var accept=new Thread(delegate(){
                 var slots=new Semaphore(64,64);
@@ -43,7 +43,13 @@ public static class Guest {
                     var client=c;ThreadPool.QueueUserWorkItem(delegate{try{Serve(client);}catch{}finally{client.Close();slots.Release();}});
                 }catch{if(c!=null)c.Close();break;}}
             });accept.IsBackground=true;accept.Start();
-            while(!firefox.HasExited&&Lease()&&Isolated())Thread.Sleep(300);
+            var heartbeat=Stopwatch.StartNew();
+            while(!firefox.HasExited&&Lease()&&Isolated()){
+                if(heartbeat.ElapsedMilliseconds>=1000){File.SetLastWriteTimeUtc(Bus+@"\ready",DateTime.UtcNow);heartbeat.Restart();}
+                Thread.Sleep(250);
+            }
+            if(firefox.HasExited&&firefox.ExitCode==0)File.WriteAllText(Bus+@"\closed","1");
+            else if(Lease())throw new IOException("Потеряна связь с защищённым Firefox.");
         }catch(Exception e){try{File.WriteAllText(Bus+@"\error",e.Message);}catch{}}
         finally{
             live=false;if(proxy!=null)proxy.Stop();try{if(firefox!=null&&!firefox.HasExited)firefox.Kill();}catch{}

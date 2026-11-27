@@ -41,8 +41,9 @@ public static class Setup {
             }
             dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));dynamic link=shell.CreateShortcut(Menu);
             link.TargetPath=Path.Combine(Root,"ProxyGuard.exe");link.WorkingDirectory=Root;link.Save();shortcut=true;
+            LoginRegistration(true);
         }catch{
-            if(created)RemoveService();if(registered)Registry.LocalMachine.DeleteSubKey(Key);if(shortcut)File.Delete(Menu);
+            if(created)RemoveService();if(registered)Registry.LocalMachine.DeleteSubKey(Key);if(shortcut){File.Delete(Menu);LoginRegistration(false);}
             foreach(string name in Files)File.Delete(Path.Combine(Root,name));File.Delete(SetupPath);Directory.Delete(Root,false);throw;
         }
     }
@@ -73,13 +74,36 @@ public static class Setup {
     }
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window,uint msg,IntPtr w,IntPtr l,uint flags,uint timeout,out IntPtr result);
+    delegate bool WindowVisitor(IntPtr window,IntPtr unused);
+    [DllImport("user32.dll")]static extern bool EnumWindows(WindowVisitor visit,IntPtr unused);
+    [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr window,out int pid);
+    static IntPtr DesktopWindow(Process p){
+        IntPtr found=IntPtr.Zero;
+        EnumWindows(delegate(IntPtr w,IntPtr unused){int pid;GetWindowThreadProcessId(w,out pid);if(pid!=p.Id)return true;
+            IntPtr reply;SendMessageTimeout(w,RegisterWindowMessage("ProxyGuard.IdentifyWindow"),IntPtr.Zero,IntPtr.Zero,2,500,out reply);
+            if(reply!=new IntPtr(1))return true;found=w;return false;
+        },IntPtr.Zero);
+        return found;
+    }
+    static void LoginRegistration(bool enabled){
+        const string value="ProxyGuard.Desktop.9B74A69E";
+        const string run=@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+        using(var key=enabled?Registry.LocalMachine.CreateSubKey(run):Registry.LocalMachine.OpenSubKey(run,true)){
+            if(key==null)return;
+            string command=Quote(Path.Combine(Root,"ProxyGuard.exe"))+" /login";object current=key.GetValue(value);
+            if(enabled&&current==null)key.SetValue(value,command);
+            else if(!enabled&&Object.Equals(current,command))key.DeleteValue(value,false);
+        }
+    }
     static void CloseWindows(bool idleOnly){
+        if(idleOnly&&BrowserMonitor.Read()!=BrowserPresence.Closed)throw new IOException("Обновление ожидает закрытия Firefox.");
         foreach(var p in Process.GetProcessesByName("ProxyGuard"))using(p){
             if(!String.Equals(p.MainModule.FileName,Path.Combine(Root,"ProxyGuard.exe"),StringComparison.OrdinalIgnoreCase))continue;
+            IntPtr window=DesktopWindow(p);
             if(idleOnly){IntPtr result;
-                if(SendMessageTimeout(p.MainWindowHandle,RegisterWindowMessage("ProxyGuard.UpdateWhenIdle"),IntPtr.Zero,IntPtr.Zero,2,3000,out result)==IntPtr.Zero||result!=new IntPtr(1))
+                if(SendMessageTimeout(window==IntPtr.Zero?p.MainWindowHandle:window,RegisterWindowMessage("ProxyGuard.UpdateWhenIdle"),IntPtr.Zero,IntPtr.Zero,2,3000,out result)==IntPtr.Zero||result!=new IntPtr(1))
                     throw new IOException("Обновление отложено до завершения сеанса.");
-            }else p.CloseMainWindow();
+            }else if(window!=IntPtr.Zero){IntPtr reply;SendMessageTimeout(window,RegisterWindowMessage("ProxyGuard.ExitForSetup"),IntPtr.Zero,IntPtr.Zero,2,3000,out reply);}else p.CloseMainWindow();
             if(!p.WaitForExit(12000))throw new IOException("Закройте окно Proxy Guard и повторите обновление.");
         }
     }
@@ -95,6 +119,7 @@ public static class Setup {
             foreach(var n in Payload.Reverse()){
                 var backup=Path.Combine(Journal,n+".old");if(File.Exists(backup))File.Replace(backup,Path.Combine(Root,n),null);
             }
+            if(Installed()<new Version(0,3,0))LoginRegistration(false);
             SetRunning(true);
         }
         CleanupJournal();
@@ -117,6 +142,7 @@ public static class Setup {
             SetRunning(false);
             foreach(var n in Payload)ReplaceFile(Path.Combine(Journal,n+".new"),Path.Combine(Root,n),Path.Combine(Journal,n+".old"));
             SetRunning(true);
+            LoginRegistration(true);
             using(var key=Registry.LocalMachine.OpenSubKey(Key,true)){key.SetValue("DisplayIcon",Quote(Path.Combine(Root,"ProxyGuard.exe")));key.SetValue("DisplayVersion",BuildInfo.Version);key.Flush();}
             CleanupJournal();
         }catch{Recover();throw;}
@@ -147,7 +173,7 @@ public static class Setup {
         if(!Application.ExecutablePath.Equals(SetupPath,StringComparison.OrdinalIgnoreCase))File.Delete(SetupPath);
         else if(!MoveFileEx(SetupPath,null,4))throw new IOException("Не удалось запланировать удаление деинсталлятора.");
         if(Directory.GetFileSystemEntries(Root).Length==0)Directory.Delete(Root);else MoveFileEx(Root,null,4);
-        Registry.LocalMachine.DeleteSubKey(Key);
+        LoginRegistration(false);Registry.LocalMachine.DeleteSubKey(Key);
     }
     [STAThread]public static int Main(string[] args){
         string mode=args.Length==1?args[0]:"";bool quiet=mode=="/apply"||mode=="/quiet";
@@ -158,7 +184,7 @@ public static class Setup {
                 bool remove=mode=="/uninstall";var current=Installed();
                 if(!quiet&&MessageBox.Show(remove?"Удалить Proxy Guard и службу?":current==null?"Установить Proxy Guard?":"Обновить Proxy Guard до "+BuildInfo.Version+" и закрыть открытый сеанс?","Proxy Guard",MessageBoxButtons.YesNo)!=DialogResult.Yes)return 1;
                 if(remove){CloseWindows(false);Recover();Uninstall();}else if(current!=null)Upgrade(mode=="/apply");else if(mode=="/apply")throw new IOException("Установка не найдена.");else Install();
-                if(!quiet||mode=="/apply"&&Environment.UserInteractive)MessageBox.Show(remove?"Программа удалена.":"Proxy Guard "+BuildInfo.Version+" установлен. Откройте приложение через «Пуск».","Proxy Guard");
+                if(!quiet)MessageBox.Show(remove?"Программа удалена.":"Proxy Guard "+BuildInfo.Version+" установлен. Откройте приложение через «Пуск».","Proxy Guard");
                 return 0;
             }finally{mutex.ReleaseMutex();}
         }}catch(Exception e){if(!quiet||Environment.UserInteractive&&mode=="/apply")MessageBox.Show(e.Message,"Proxy Guard",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}

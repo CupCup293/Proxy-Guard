@@ -24,6 +24,7 @@ class Tests {
     }
     static Profile P(string proto){return new Profile{Address="192.0.2.10",Adapter=Guid.NewGuid().ToString(),Protocol=proto,Port=1080};}
     public static void Main(string[] args){
+        if(args.Length==1&&args[0]=="--browser-fixture"){Console.ReadLine();return;}
         if(args.Length==1&&args[0]=="--service"){
             bool denied=false;
             try{using(var pipe=Client.Connect(P("HTTP"),"test.invalid",443,null)){}}
@@ -42,6 +43,30 @@ class Tests {
             Releases.Verify(new MemoryStream(Encoding.ASCII.GetBytes("abc")),asset);
             Reject(delegate{Releases.Verify(new MemoryStream(Encoding.ASCII.GetBytes("abd")),asset);});
             asset.size=4;Reject(delegate{Releases.Verify(new MemoryStream(Encoding.ASCII.GetBytes("abc")),asset);});
+        });
+        Test("auto-update waits for browser, paused session and pending launch",delegate{
+            foreach(BrowserPresence p in Enum.GetValues(typeof(BrowserPresence)))foreach(bool managed in new[]{false,true})foreach(bool launch in new[]{false,true})
+                Assert(BrowserMonitor.CanUpdate(p,managed,launch)==(p==BrowserPresence.Closed&&!managed&&!launch));
+        });
+        Test("Windows process monitor observes startup and exit",delegate{
+            string name="pg-"+Guid.NewGuid().ToString("N"),exe=Path.Combine(Path.GetTempPath(),name+".exe");
+            File.Copy(System.Reflection.Assembly.GetExecutingAssembly().Location,exe);
+            try{Assert(BrowserMonitor.Read(name)==BrowserPresence.Closed);
+                using(var proc=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe,"--browser-fixture"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true})){
+                    try{Assert(BrowserMonitor.Read(name)==BrowserPresence.Running);}finally{proc.StandardInput.Close();Assert(proc.WaitForExit(5000));}
+                }
+                Assert(BrowserMonitor.Read(name)==BrowserPresence.Closed);
+            }finally{File.Delete(exe);}
+        });
+        Test("guest exit is distinct from failure and stale heartbeat",delegate{
+            var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).FullName;
+            try{var monitor=new GuestStatus();Assert(!monitor.Closed(dir,100));Reject(delegate{monitor.Closed(dir,180001);});
+                var ready=Path.Combine(dir,"ready");File.WriteAllText(ready,"1");Assert(!monitor.Closed(dir,2000));
+                File.SetLastWriteTimeUtc(ready,File.GetLastWriteTimeUtc(ready).AddSeconds(2));Assert(!monitor.Closed(dir,13500));
+                Reject(delegate{monitor.Closed(dir,26000);});
+                File.WriteAllText(Path.Combine(dir,"ended"),"1");Reject(delegate{monitor.Closed(dir,27000);});
+                File.WriteAllText(Path.Combine(dir,"closed"),"1");Assert(monitor.Closed(dir,28000));
+            }finally{Directory.Delete(dir,true);}
         });
         Test("unknown tunnel blocks before any socket",delegate{Reject(delegate{Route.Confirm(P("HTTP"));});});
         Test("reject loopback, IPv6, DNS proxy endpoints",delegate{foreach(var addr in new[]{"::1","127.0.0.1","proxy.invalid","224.0.0.1"}){var p=P("HTTP");p.Address=addr;Reject(p.Validate);}});

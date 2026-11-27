@@ -44,22 +44,27 @@ public sealed partial class Dashboard:Form {
     readonly ComboBox profiles=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=200};
     readonly Label state=new Label{AutoSize=true,Font=new Font("Segoe UI",17,FontStyle.Bold)};
     readonly ListBox events=new ListBox{Dock=DockStyle.Fill,BorderStyle=BorderStyle.None,IntegralHeight=false};
-    readonly CheckBox auto=new CheckBox{Text="Автовозобновление",AutoSize=true},theme=new CheckBox{Text="Светлая тема",AutoSize=true};
+    readonly CheckBox auto=new SwitchOption{Text="Возобновлять сеанс после проверки"},theme=new SwitchOption{Text="Светлая тема"};
     readonly NotifyIcon tray=new NotifyIcon{Icon=SystemIcons.Shield,Visible=true,Text="Proxy Guard"};
     readonly string config=Path.Combine(Session.Root,"profiles.json");readonly Timer timer=new Timer{Interval=3000};
     Session session; bool desired,busy,closing; int epoch;string last="",ip="—",vpn="—",latency="—";bool healthy;
     Profile Selected{get{return profiles.SelectedItem as Profile;}}
-    [STAThread] public static void Main(){Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new Dashboard());}
+    [STAThread] public static void Main(string[] args){Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);RunDesktop(args);}
     Dashboard(){
         BuildView();
-        profiles.SelectedIndexChanged+=delegate{Stop("Профиль выбран");};
+        string savedProfile=Convert.ToString(Registry.GetValue(@"HKEY_CURRENT_USER\"+Options,"Profile",""));
+        profiles.SelectedIndexChanged+=delegate{Stop("Профиль выбран");if(Selected!=null)using(var key=Registry.CurrentUser.CreateSubKey(Options))key.SetValue("Profile",Selected.Name);};
         Directory.CreateDirectory(Session.Root);
         if(File.Exists(config))try{foreach(var p in Wire.Parse<List<Profile>>(File.ReadAllBytes(config)))profiles.Items.Add(p);}catch(Exception e){Log("Ошибка чтения профилей: "+e.Message);}
-        if(profiles.Items.Count>0)profiles.SelectedIndex=0;else Log("Запуск защищённого сеанса ожидает настройки профиля.");
+        if(profiles.Items.Count>0)profiles.SelectedItem=profiles.Items.Cast<Profile>().FirstOrDefault(p=>p.Name==savedProfile)??(Profile)profiles.Items[0];else Log("Запуск защищённого сеанса ожидает настройки профиля.");
         PaintTheme();ShowState("Заблокировано",Color.IndianRed);
         timer.Tick+=async delegate{await UpdateState();};timer.Start();
         NetworkChange.NetworkAddressChanged+=Change;SystemEvents.PowerModeChanged+=Power;
-        FormClosing+=delegate{closing=true;timer.Stop();NetworkChange.NetworkAddressChanged-=Change;SystemEvents.PowerModeChanged-=Power;Stop("Закрытие");tray.Dispose();};
+        BackgroundSetup();
+        FormClosing+=delegate(object sender,FormClosingEventArgs args){
+            if(args.CloseReason==CloseReason.UserClosing&&background.Checked&&!exitRequested&&!closing){args.Cancel=true;Hide();return;}
+            closing=true;timer.Stop();NetworkChange.NetworkAddressChanged-=Change;SystemEvents.PowerModeChanged-=Power;Stop("Закрытие");tray.Dispose();
+        };
     }
     static void Tint(Control c,Color bg,Color fg){c.BackColor=bg;c.ForeColor=fg;foreach(Control child in c.Controls)Tint(child,bg,fg);}
     void Edit(bool change){var old=change?Selected:null;if(change&&old==null)return;using(var dlg=new Editor(old)){Tint(dlg,BackColor,ForeColor);if(dlg.ShowDialog(this)!=DialogResult.OK)return;
@@ -71,20 +76,31 @@ public sealed partial class Dashboard:Form {
         addProfile.Text=configured?"Добавить профиль":"+  Добавить первый профиль";
         launch.Enabled=configured&&(session==null||!session.Enabled);pause.Enabled=session!=null&&session.Enabled;end.Enabled=session!=null;
         launch.Text=session!=null&&!session.Enabled?"Возобновить":"Запустить Firefox";
-        signal=color;state.Text=s;state.ForeColor=color;
-        values[0].Text=vpn;values[1].Text=ip;values[2].Text=latency;
+        launch.Visible=configured;end.Visible=pause.Visible=session!=null;
+        addProfile.Tag=configured?"button":"primary";
+        addProfile.BackColor=configured?(theme.Checked?Color.White:Color.FromArgb(29,43,50)):Color.FromArgb(102,224,188);
+        addProfile.ForeColor=configured?ForeColor:Color.FromArgb(10,45,39);
+        signal=color;state.Text=configured?s:"Нужен профиль подключения";state.ForeColor=color;
+        values[0].Text=configured?vpn:"Не выбран";values[1].Text=ip;values[2].Text=latency;
         guard.Text="Firefox "+(session==null?"остановлен":!session.Enabled?"на паузе":session.Ready?"запущен":"запускается")+"   ·   Kill Switch: "+(session!=null&&session.Ready?"изоляция включена":"доступ закрыт")+"   ·   Прокси "+(healthy?"проверен":"не проверен");
     }
-    void Stop(string msg){epoch++;desired=false;Drop();vpn="—";Log(msg);ShowState(msg,Color.IndianRed);}
+    void Stop(string msg){idleProbe=DateTime.MinValue;epoch++;desired=false;Drop();vpn="—";Log(msg);ShowState(msg,Color.IndianRed);}
     void Drop(){if(session!=null){session.Dispose();session=null;}healthy=false;ip=latency="—";}
-    void Fault(string reason){bool notify=session!=null&&session.Enabled;epoch++;healthy=false;ip=latency="—";vpn="не подтверждён";if(session!=null){if(session.Live)session.Pause();else Drop();}desired=desired&&auto.Checked;Log(reason);ShowState("Заблокировано",Color.IndianRed);if(notify&&!closing)tray.ShowBalloonTip(4000,"Proxy Guard",reason,ToolTipIcon.Warning);}
+    void Fault(string reason){bool notify=session!=null&&session.Enabled;epoch++;healthy=false;ip=latency="—";vpn="не подтверждён";if(session!=null){if(session.Live)session.Pause();else{desired=false;Drop();}}desired=desired&&auto.Checked;Log(reason);ShowState("Заблокировано",Color.IndianRed);if(notices.Checked&&notify&&!closing)tray.ShowBalloonTip(4000,"Proxy Guard",reason,ToolTipIcon.Warning);}
     void Change(object o,EventArgs e){DispatchFault("Изменение сети. Требуется повторная проверка.");}
     void Power(object o,PowerModeChangedEventArgs e){DispatchFault("Смена режима питания. Сеанс закрыт.");}
     void DispatchFault(string reason){if(!closing&&IsHandleCreated)try{BeginInvoke((Action)delegate{if(!closing)Fault(reason);});}catch(InvalidOperationException){}}
+    DateTime idleProbe;
     async Task UpdateState(){
-        var p=Selected;if(busy||closing||p==null)return;busy=true;int version=epoch;
+        var p=Selected;if(busy||closing||p==null)return;
+        if(session==null&&!desired&&DateTime.UtcNow<idleProbe)return;
+        idleProbe=DateTime.UtcNow.AddSeconds(30);busy=true;int version=epoch;
         try{
-            if(session!=null&&!session.Live)throw new IOException(session.Failure??"Сеанс остановлен.");
+            if(session!=null&&!session.Live){
+                if(session.BrowserClosed){Stop("Firefox закрыт");return;}
+                // Relaunch requires an explicit start. Auto-resume only applies to a live paused browser.
+                desired=false;throw new IOException(session.Failure??"Сеанс остановлен.");
+            }
             if(!healthy)ShowState("Проверка соединения",Color.Goldenrod);
             var sw=Stopwatch.StartNew();var result=await Task.Run(delegate{var route=Route.Confirm(p);return new[]{route.ToString(),Client.Probe(p)};});
             if(closing||epoch!=version)return;vpn=result[0];ip=result[1];latency=sw.ElapsedMilliseconds+" мс";healthy=true;

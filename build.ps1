@@ -14,12 +14,12 @@ $core='src\Common.cs'
 $net=@($core,'src\Upstream.cs','src\Route.cs')
 Compile RouteService exe ($net+'src\Service.cs')
 Compile Guest winexe @($core,'src\Mail.cs','src\Guest.cs')
-Compile ProxyGuard winexe ($net+@('src\Mail.cs','src\Session.cs','src\UI.cs','src\DashboardView.cs','src\Releases.cs')) @('/resource:assets\guard.ico,guard.ico','/resource:assets\guard.png,guard.png')
+Compile ProxyGuard winexe ($net+@('src\Mail.cs','src\Session.cs','src\UI.cs','src\DashboardView.cs','src\Background.cs','src\BrowserMonitor.cs','src\Releases.cs')) @('/resource:assets\guard.ico,guard.ico','/resource:assets\guard.png,guard.png')
 Copy-Item policies.json build -Force
 $resources=@('/win32manifest:setup.manifest')
 foreach($file in 'ProxyGuard.exe','RouteService.exe','Guest.exe','policies.json'){$resources+="/resource:build\$file,$file"}
-Compile ProxyGuard-Setup-x64 winexe @('src\Setup.cs','src\Releases.cs') $resources
-Compile Tests exe ($net+@('src\Mail.cs','src\Session.cs','src\Releases.cs','tests\Tests.cs'))
+Compile ProxyGuard-Setup-x64 winexe @('src\Setup.cs','src\BrowserMonitor.cs','src\Releases.cs') $resources
+Compile Tests exe ($net+@('src\Mail.cs','src\Session.cs','src\BrowserMonitor.cs','src\Releases.cs','tests\Tests.cs'))
 & .\build\Tests.exe
 if($LASTEXITCODE -ne 0){throw 'Tests failed'}
 $sum=(Get-FileHash build\ProxyGuard-Setup-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -38,6 +38,8 @@ foreach($name in 'ProxyGuard.exe','RouteService.exe','Guest.exe','policies.json'
 }
 if((Get-ItemProperty $key).DisplayVersion -ne (Get-Content VERSION -Raw).Trim()){throw 'Wrong installed version'}
 if((Get-Service ProxyGuardRoute).Status -ne 'Running'){throw 'Upgraded service not running'}
+$login=(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run').'ProxyGuard.Desktop.9B74A69E'
+if($login -ne ('"'+$root+'\ProxyGuard.exe" /login')){throw 'Missing background startup entry'}
 if((RunSetup) -ne 0){throw 'Repeated install failed'}
 Write-Host 'PASS legacy migration, locked-file rollback, service restart and repeat installation'
 

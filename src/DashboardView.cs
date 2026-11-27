@@ -33,17 +33,23 @@ public sealed partial class Dashboard {
     readonly ListBox profileList=new ListBox{Dock=DockStyle.Fill,BorderStyle=BorderStyle.None,IntegralHeight=false};
     readonly Label[] values=new Label[3];
     readonly Label updateNote=new Label{AutoSize=true,MaximumSize=new Size(560,0)};
-    readonly Button[] nav=new Button[3];
-    readonly CheckBox updates=new CheckBox{Text="Автоматически обновлять приложение",AutoSize=true};
+    readonly Button[] nav=new Button[4];
+    readonly CheckBox updates=new SwitchOption{Text="Проверять и устанавливать обновления"};
     readonly Timer updateTimer=new Timer{Interval=60000};
     DateTime nextCheck=DateTime.MinValue;bool checking,fetching;Release pending;int page;
     Control[] pages; Label guard; Button launch,pause,end,addProfile; Color signal=Color.IndianRed;
     const string Options=@"Software\Proxy Guard\Preferences";
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern uint RegisterWindowMessage(string msg);
-    readonly uint idleRequest=RegisterWindowMessage("ProxyGuard.UpdateWhenIdle");
+    static readonly uint idleRequest=RegisterWindowMessage("ProxyGuard.UpdateWhenIdle"),identifyRequest=RegisterWindowMessage("ProxyGuard.IdentifyWindow"),exitRequest=RegisterWindowMessage("ProxyGuard.ExitForSetup");
+    DateTime retryAfter;
     protected override void WndProc(ref Message msg){
+        if(msg.Msg==identifyRequest){msg.Result=new IntPtr(1);return;}
+        if(msg.Msg==exitRequest){exitRequested=true;msg.Result=new IntPtr(1);BeginInvoke((Action)Close);return;}
         if(msg.Msg==idleRequest){
-            if(session==null&&!desired&&!closing){closing=true;msg.Result=new IntPtr(1);BeginInvoke((Action)Close);}else msg.Result=IntPtr.Zero;
+            if(Enabled&&!closing&&BrowserMonitor.CanUpdate(BrowserMonitor.Read(),session!=null,desired)){
+                try{ReturnAfterUpdate();}catch(Exception e){Log(e.Message);}
+                closing=true;msg.Result=new IntPtr(1);BeginInvoke((Action)Close);
+            }else msg.Result=IntPtr.Zero;
             return;
         }
         base.WndProc(ref msg);
@@ -68,15 +74,15 @@ public sealed partial class Dashboard {
         tray.Icon=Icon;
         var shell=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=1,ColumnCount=2,Margin=Padding.Empty};
         shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,196));shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));Controls.Add(shell);
-        var rail=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=6,ColumnCount=1,Padding=new Padding(16,26,16,22),Margin=Padding.Empty,Tag="rail"};
-        for(int i=0;i<6;i++)rail.RowStyles.Add(new RowStyle(i==4?SizeType.Percent:SizeType.AutoSize,i==4?100:0));
+        var rail=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=7,ColumnCount=1,Padding=new Padding(16,26,16,22),Margin=Padding.Empty,Tag="rail"};
+        for(int i=0;i<7;i++)rail.RowStyles.Add(new RowStyle(i==5?SizeType.Percent:SizeType.AutoSize,i==5?100:0));
         shell.Controls.Add(rail,0,0);content.Padding=new Padding(28,24,28,22);content.Margin=Padding.Empty;shell.Controls.Add(content,1,0);
         var brand=Actions();brand.Margin=new Padding(0,0,0,38);brand.WrapContents=false;
         brand.Controls.Add(new PictureBox{Image=Brand(),SizeMode=PictureBoxSizeMode.Zoom,Size=new Size(32,36),Margin=new Padding(0,0,6,0)});
         var name=Title("Proxy Guard",14,null);name.Margin=new Padding(0,5,0,0);brand.Controls.Add(name);rail.Controls.Add(brand,0,0);
-        string[] labels={"Подключение","Профили","Настройки"};
+        string[] labels={"Подключение","Профили","Настройки","Журнал"};
         for(int i=0;i<labels.Length;i++){int id=i;nav[i]=ActionButton(labels[i],delegate{Navigate(id);},"nav");nav[i].Dock=DockStyle.Top;nav[i].TextAlign=ContentAlignment.MiddleLeft;nav[i].Margin=new Padding(0,0,0,5);rail.Controls.Add(nav[i],0,i+1);}
-        rail.Controls.Add(Caption("Версия "+BuildInfo.Version),0,5);
+        rail.Controls.Add(Caption("Версия "+BuildInfo.Version),0,6);
         var overview=Sheet(6);overview.Controls.Add(Title("Подключение",23,null),0,0);
         var hero=new StatusBanner(Brand()){Tag="card"};var heroText=Stack();heroText.Dock=DockStyle.Fill;hero.Controls.Add(heroText);
         heroText.Controls.Add(Caption("Состояние защиты"));state.Font=new Font("Segoe UI",19,FontStyle.Bold);state.Margin=Padding.Empty;heroText.Controls.Add(state);
@@ -93,16 +99,34 @@ public sealed partial class Dashboard {
         pause=ActionButton("Пауза",delegate{epoch++;desired=false;if(session!=null)session.Pause();Log("Передача приостановлена.");ShowState("Пауза",Color.IndianRed);},"button");
         end=ActionButton("Завершить",delegate{Stop("Сеанс завершён");},"button");bar.Controls.AddRange(new Control[]{launch,pause,end});
         controls.Controls.Add(bar);overview.Controls.Add(controls,0,3);
-        overview.Controls.Add(Title("Журнал событий",13,null),0,4);events.Tag="card";events.Font=new Font("Segoe UI",9);events.ItemHeight=24;events.HorizontalScrollbar=true;overview.Controls.Add(events,0,5);
+        overview.Controls.Add(Title("Браузеры",14,null),0,4);
+        var browsers=Sheet(3);var pair=new TableLayoutPanel{ColumnCount=2,RowCount=1,AutoSize=true,Dock=DockStyle.Top};
+        pair.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));pair.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
+        foreach(var data in new[]{new {Name="Защищённый Firefox",Value=managedValue},new {Name="Обычный Firefox",Value=hostValue}}){
+            var card=Stack();card.Tag="card";card.Width=265;card.MinimumSize=new Size(225,0);card.Padding=new Padding(13,8,13,4);card.Margin=new Padding(0,0,8,6);
+            card.Controls.Add(Caption(data.Name));card.Controls.Add(data.Value);pair.Controls.Add(card);
+        }
+        browsers.Controls.Add(pair,0,0);browsers.Controls.Add(activity,0,1);browsers.Controls.Add(updateStatus,0,2);overview.Controls.Add(browsers,0,5);
+        var journal=Sheet(2);journal.Controls.Add(Title("Журнал событий",23,null),0,0);events.Tag="card";events.Font=new Font("Segoe UI",10);events.HorizontalScrollbar=true;journal.Controls.Add(events,0,1);
         var library=Sheet(3);library.Controls.Add(Title("Профили",23,null),0,0);var manage=Actions();
         manage.Controls.Add(ActionButton("Добавить",delegate{Edit(false);},"primary"));manage.Controls.Add(ActionButton("Изменить",delegate{Edit(true);},"button"));
         manage.Controls.Add(ActionButton("Удалить",delegate{if(Selected==null||MessageBox.Show(this,"Удалить профиль «"+Selected.Name+"»?","Proxy Guard",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;profiles.Items.Remove(Selected);if(profiles.Items.Count>0)profiles.SelectedIndex=0;Save();SyncProfiles();},"button"));
         library.Controls.Add(manage,0,1);profileList.Tag="card";profileList.SelectedIndexChanged+=delegate{if(profileList.SelectedIndex>=0)profiles.SelectedIndex=profileList.SelectedIndex;};library.Controls.Add(profileList,0,2);
-        var settings=Stack();settings.Controls.Add(Title("Настройки",23,null));
-        Section(settings,"Оформление",theme);Section(settings,"Защищённый сеанс",auto);Section(settings,"Обновления",updates);
+        var settingsPane=new Panel{Dock=DockStyle.Fill,AutoScroll=true};var settings=Stack();settingsPane.Controls.Add(settings);settings.Controls.Add(Title("Настройки",23,null));
+        Section(settings,"Фоновая работа",background,loginStart);
+        Section(settings,"Защита и уведомления",auto,notices);
+        Section(settings,"Оформление",theme);
+        Section(settings,"Обновления",updates,cadence);
+        settingsPane.ClientSizeChanged+=delegate{
+            int width=Math.Max(380,settingsPane.ClientSize.Width-SystemInformation.VerticalScrollBarWidth-8);
+            foreach(Control group in settings.Controls)if(Object.Equals(group.Tag,"card")){
+                group.MinimumSize=new Size(width,0);
+                foreach(Control option in group.Controls)if(option is SwitchOption)option.Width=width-42;
+            }
+        };
         updateNote.Tag="muted";updateNote.Margin=new Padding(0,8,0,12);settings.Controls.Add(updateNote);
         settings.Controls.Add(ActionButton("Проверить обновления",async delegate{await CheckUpdates(true);},"button"));
-        pages=new Control[]{overview,library,settings};foreach(var view in pages)content.Controls.Add(view);
+        pages=new Control[]{overview,library,settingsPane,journal};foreach(var view in pages)content.Controls.Add(view);
         using(var k=Registry.CurrentUser.OpenSubKey(Options)){theme.Checked=k!=null&&(int)k.GetValue("Light",0)==1;updates.Checked=k==null||(int)k.GetValue("Updates",1)==1;auto.Checked=k!=null&&(int)k.GetValue("Resume",0)==1;}
         theme.CheckedChanged+=delegate{Preference("Light",theme.Checked);PaintTheme();};
         auto.CheckedChanged+=delegate{Preference("Resume",auto.Checked);};updates.CheckedChanged+=delegate{Preference("Updates",updates.Checked);};
@@ -110,7 +134,10 @@ public sealed partial class Dashboard {
         Shown+=async delegate{await CheckUpdates(false);updateTimer.Start();};
         updateTimer.Tick+=async delegate{await CheckUpdates(false);};FormClosed+=delegate{updateTimer.Dispose();};
     }
-    void Section(Control parent,string heading,Control setting){var h=Title(heading,13,null);h.Margin=new Padding(0,23,0,6);parent.Controls.Add(h);parent.Controls.Add(setting);}
+    void Section(Control parent,string heading,params Control[] settings){
+        var card=Stack();card.Tag="card";card.Padding=new Padding(16,9,16,9);card.Margin=new Padding(0,3,0,7);
+        card.Controls.Add(Title(heading,12,null));foreach(var setting in settings)card.Controls.Add(setting);parent.Controls.Add(card);
+    }
     void Preference(string name,bool value){using(var k=Registry.CurrentUser.CreateSubKey(Options))k.SetValue(name,value?1:0);}
     void Navigate(int n){page=n;for(int i=0;i<pages.Length;i++)pages[i].Visible=i==n;pages[n].BringToFront();if(n==1)SyncProfiles();PaintTheme();}
     void SyncProfiles(){profileList.BeginUpdate();profileList.Items.Clear();foreach(Profile p in profiles.Items)profileList.Items.Add(p.Name+"     ·     "+p.Protocol+"     "+p.Address+":"+p.Port);profileList.SelectedIndex=profiles.SelectedIndex;profileList.EndUpdate();}
@@ -132,15 +159,15 @@ public sealed partial class Dashboard {
         if(c is StatusBanner)foreach(Control panel in c.Controls){panel.BackColor=Color.Transparent;foreach(Control child in panel.Controls)child.BackColor=Color.Transparent;}
     }
     async Task CheckUpdates(bool manual){
-        if(checking||fetching||closing||!manual&&(!updates.Checked||DateTime.UtcNow<nextCheck&&pending==null))return;
+        if(checking||fetching||closing||!manual&&(!updates.Checked||DateTime.UtcNow<retryAfter||DateTime.UtcNow<nextCheck&&pending==null))return;
         checking=true;
         try{
-            if(pending==null||manual){updateNote.Text="Проверяем GitHub Releases…";pending=await Task.Run((Func<Release>)Releases.Check);}
-            if(closing)return;nextCheck=DateTime.UtcNow.AddHours(6);
+            if(pending==null||manual){updateNote.Text="Проверяем GitHub Releases…";pending=await Task.Run((Func<Release>)Releases.Check);lastCheck=DateTime.UtcNow;nextCheck=lastCheck.AddHours(Hours);}
+            if(closing)return;
             if(pending==null){updateNote.Text="Установлена последняя версия · "+BuildInfo.Version;return;}
             updateNote.Text="Доступна версия "+pending.Number;
-            if(session!=null||desired){updateNote.Text+=" · установка после завершения сеанса";return;}
-            if(!manual&&!updates.Checked)return;
+            host=BrowserMonitor.Read();if(!BrowserMonitor.CanUpdate(host,session!=null,desired)){updateNote.Text+=" · ждём закрытия Firefox";return;}
+            if(!Enabled||!manual&&!updates.Checked)return;
             string setup=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Uninstall.exe");
             if(!File.Exists(setup))throw new IOException("Для обновления требуется установленная копия.");
             fetching=true;
@@ -148,8 +175,8 @@ public sealed partial class Dashboard {
                 await Task.Run((Action)helper.WaitForExit);
                 if(!closing&&helper.ExitCode!=0)throw new IOException("Обновление не установлено.");
             }
-            pending=null;
-        }catch(Exception ex){pending=null;nextCheck=DateTime.UtcNow.AddHours(6);if(!closing){updateNote.Text="Проверка обновления · "+ex.Message;Log(updateNote.Text);}}
+            retryAfter=DateTime.UtcNow.AddMinutes(3);
+        }catch(Exception ex){pending=null;nextCheck=DateTime.UtcNow.AddHours(Hours);if(!closing){updateNote.Text="Проверка обновления · "+ex.Message;Log(updateNote.Text);}}
         finally{checking=false;fetching=false;}
     }
 }

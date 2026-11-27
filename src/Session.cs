@@ -50,6 +50,24 @@ public static class Client {
         }
     }
 }
+internal sealed class GuestStatus {
+    DateTime stamp=DateTime.MinValue;long lastChange;
+    public bool Closed(string directory,long elapsed){
+        if(File.Exists(Path.Combine(directory,"error")))throw new IOException(Encoding.UTF8.GetString(Mail.Load(Path.Combine(directory,"error"),2048)));
+        if(File.Exists(Path.Combine(directory,"closed")))return true;
+        if(File.Exists(Path.Combine(directory,"ended")))throw new IOException("Среда Firefox завершилась.");
+        var pulse=Path.Combine(directory,"ready");
+        if(File.Exists(pulse)){
+            var current=File.GetLastWriteTimeUtc(pulse);
+            if(stamp!=current){stamp=current;lastChange=elapsed;}
+        }else if(stamp==DateTime.MinValue){
+            if(elapsed>180000)throw new IOException("Тайм-аут запуска Sandbox.");
+            return false;
+        }
+        if(elapsed-lastChange>12000)throw new IOException("Firefox в Sandbox перестал отвечать.");
+        return false;
+    }
+}
 public sealed class Session:IDisposable {
     readonly Profile profile; readonly string dir,control;
     volatile string permit;
@@ -59,6 +77,7 @@ public sealed class Session:IDisposable {
     public bool Ready {get{return File.Exists(Path.Combine(dir,"ready"));}}
     public bool Live {get{return live;}}
     public string Failure {get;private set;}
+    public bool BrowserClosed {get;private set;}
     public static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ProxyGuard");
     public Session(Profile profile){
         this.profile=profile;
@@ -83,12 +102,13 @@ public sealed class Session:IDisposable {
     public void Pause(){lock(gate){permit=null;foreach(var p in pipes)p.Dispose();pipes.Clear();File.Delete(Path.Combine(control,"permit"));}}
     void Poll(){
         var age=Stopwatch.StartNew();var pulse=Stopwatch.StartNew();var cleanup=Stopwatch.StartNew();
+        var guest=new GuestStatus();
         try{while(live){
             if(Enabled&&(Stopwatch.GetTimestamp()-Interlocked.Read(ref verified))/(double)Stopwatch.Frequency>18)throw new IOException("Истёк срок проверки соединения.");
-            if(File.Exists(Path.Combine(dir,"error")))throw new IOException(Encoding.UTF8.GetString(Mail.Load(Path.Combine(dir,"error"),2048)));
-            if(File.Exists(Path.Combine(dir,"ended")))throw new IOException("Firefox завершён.");
-            if(!Ready&&age.Elapsed.TotalMinutes>3)throw new IOException("Тайм-аут запуска Sandbox.");
-            if(pulse.ElapsedMilliseconds>=500){File.SetLastWriteTimeUtc(Path.Combine(control,"lease"),DateTime.UtcNow);pulse.Restart();}
+            if(pulse.ElapsedMilliseconds>=500){
+                if(guest.Closed(dir,age.ElapsedMilliseconds)){BrowserClosed=true;break;}
+                File.SetLastWriteTimeUtc(Path.Combine(control,"lease"),DateTime.UtcNow);pulse.Restart();
+            }
             if(cleanup.Elapsed.TotalSeconds>=10){CleanFinished();cleanup.Restart();}
             foreach(var file in Directory.EnumerateFiles(dir,"*.open").Take(64)){
                 Guid id;if(!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file),"N",out id))continue;
