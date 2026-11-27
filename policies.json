@@ -1,0 +1,18 @@
+{
+  "policies": {
+    "Proxy": {"Mode":"manual","SOCKSProxy":"127.0.0.1:__PORT__","SOCKSVersion":5,"UseProxyForDNS":true,"Passthrough":"","Locked":true},
+    "DNSOverHTTPS":{"Enabled":false,"Locked":true},
+    "DisableAppUpdate":true,
+    "DisableTelemetry":true,
+    "DisableFirefoxStudies":true,
+    "Preferences":{
+      "media.peerconnection.enabled":{"Value":false,"Status":"locked"},
+      "network.http.http3.enable":{"Value":false,"Status":"locked"},
+      "network.dns.disableIPv6":{"Value":true,"Status":"locked"},
+      "network.dns.disablePrefetch":{"Value":true,"Status":"locked"},
+      "network.prefetch-next":{"Value":false,"Status":"locked"},
+      "network.proxy.allow_hijacking_localhost":{"Value":true,"Status":"locked"},
+      "network.proxy.failover_direct":{"Value":false,"Status":"locked"}
+    }
+  }
+}
