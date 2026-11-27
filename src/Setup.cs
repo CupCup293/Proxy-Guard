@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Diagnostics;
 using System.Reflection;
+using System.Linq;
+using System.Threading;
 using System.ServiceProcess;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
@@ -35,7 +37,7 @@ public static class Setup {
             Sc("start "+Service);
             using(var svc=new ServiceController(Service))svc.WaitForStatus(ServiceControllerStatus.Running,TimeSpan.FromSeconds(15));
             using(var key=Registry.LocalMachine.CreateSubKey(Key)){
-                registered=true;key.SetValue("DisplayName","Proxy Guard");key.SetValue("DisplayVersion","0.1.1");key.SetValue("InstallLocation",Root);key.SetValue("UninstallString",Quote(SetupPath)+" /uninstall");
+                registered=true;key.SetValue("DisplayName","Proxy Guard");key.SetValue("DisplayVersion",BuildInfo.Version);key.SetValue("DisplayIcon",Quote(Path.Combine(Root,"ProxyGuard.exe")));key.SetValue("InstallLocation",Root);key.SetValue("UninstallString",Quote(SetupPath)+" /uninstall");
             }
             dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));dynamic link=shell.CreateShortcut(Menu);
             link.TargetPath=Path.Combine(Root,"ProxyGuard.exe");link.WorkingDirectory=Root;link.Save();shortcut=true;
@@ -43,6 +45,88 @@ public static class Setup {
             if(created)RemoveService();if(registered)Registry.LocalMachine.DeleteSubKey(Key);if(shortcut)File.Delete(Menu);
             foreach(string name in Files)File.Delete(Path.Combine(Root,name));File.Delete(SetupPath);Directory.Delete(Root,false);throw;
         }
+    }
+    static string Journal{get{return Path.Combine(Root,".upgrade");}}
+    static string Cache{get{return Path.Combine(Root,".release");}}
+    static readonly string[] Payload=Files.Concat(new[]{"Uninstall.exe"}).ToArray();
+    static void SafeDirectory(string path){
+        if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException("Недопустимый каталог установки.");
+    }
+    static Version Installed(){
+        using(var key=Registry.LocalMachine.OpenSubKey(Key)){
+            if(key==null)return null;
+            SafeDirectory(Root);
+            if(!String.Equals(Root,Convert.ToString(key.GetValue("InstallLocation")),StringComparison.OrdinalIgnoreCase))throw new IOException("Путь установки изменён.");
+            using(var svc=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\"+Service)){
+                if(svc==null||!String.Equals(Convert.ToString(svc.GetValue("ImagePath")),Quote(Bin),StringComparison.OrdinalIgnoreCase))throw new IOException("Не подтверждён путь службы.");
+            }
+            return Version.Parse((string)key.GetValue("DisplayVersion"));
+        }
+    }
+    static void SetRunning(bool run){
+        using(var svc=new ServiceController(Service)){
+            var target=run?ServiceControllerStatus.Running:ServiceControllerStatus.Stopped;
+            if(svc.Status==target)return;
+            if(run)svc.Start();else if(svc.Status!=ServiceControllerStatus.StopPending)svc.Stop();
+            svc.WaitForStatus(target,TimeSpan.FromSeconds(25));
+        }
+    }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window,uint msg,IntPtr w,IntPtr l,uint flags,uint timeout,out IntPtr result);
+    static void CloseWindows(bool idleOnly){
+        foreach(var p in Process.GetProcessesByName("ProxyGuard"))using(p){
+            if(!String.Equals(p.MainModule.FileName,Path.Combine(Root,"ProxyGuard.exe"),StringComparison.OrdinalIgnoreCase))continue;
+            if(idleOnly){IntPtr result;
+                if(SendMessageTimeout(p.MainWindowHandle,RegisterWindowMessage("ProxyGuard.UpdateWhenIdle"),IntPtr.Zero,IntPtr.Zero,2,3000,out result)==IntPtr.Zero||result!=new IntPtr(1))
+                    throw new IOException("Обновление отложено до завершения сеанса.");
+            }else p.CloseMainWindow();
+            if(!p.WaitForExit(12000))throw new IOException("Закройте окно Proxy Guard и повторите обновление.");
+        }
+    }
+    static void CleanupJournal(){
+        foreach(var n in Payload){File.Delete(Path.Combine(Journal,n+".new"));File.Delete(Path.Combine(Journal,n+".old"));}
+        File.Delete(Path.Combine(Journal,"target"));Directory.Delete(Journal,false);
+    }
+    static void Recover(){
+        if(!Directory.Exists(Journal))return;SafeDirectory(Journal);
+        string marker=Path.Combine(Journal,"target");
+        if(File.Exists(marker)&&Installed().ToString()!=File.ReadAllText(marker)){
+            SetRunning(false);
+            foreach(var n in Payload.Reverse()){
+                var backup=Path.Combine(Journal,n+".old");if(File.Exists(backup))File.Replace(backup,Path.Combine(Root,n),null);
+            }
+            SetRunning(true);
+        }
+        CleanupJournal();
+    }
+    static void ReplaceFile(string source,string target,string backup){
+        for(int attempt=0;;attempt++)try{File.Replace(source,target,backup);return;}
+        catch(IOException e){int code=e.HResult&65535;if(attempt>=12||(code!=32&&code!=33))throw;Thread.Sleep(200);}
+    }
+    static void Upgrade(bool automatic){
+        CloseWindows(automatic);Recover();
+        var installed=Installed();
+        if(installed>Releases.Current)throw new IOException("Установлена более новая версия.");
+        if(installed==Releases.Current)return;
+        Directory.CreateDirectory(Journal);
+        try{
+            foreach(var name in Files)using(var src=Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+                using(var f=new FileStream(Path.Combine(Journal,name+".new"),FileMode.CreateNew,FileAccess.Write)){src.CopyTo(f);f.Flush(true);}
+            File.Copy(Application.ExecutablePath,Path.Combine(Journal,"Uninstall.exe.new"));
+            File.WriteAllText(Path.Combine(Journal,"target"),BuildInfo.Version);
+            SetRunning(false);
+            foreach(var n in Payload)ReplaceFile(Path.Combine(Journal,n+".new"),Path.Combine(Root,n),Path.Combine(Journal,n+".old"));
+            SetRunning(true);
+            using(var key=Registry.LocalMachine.OpenSubKey(Key,true)){key.SetValue("DisplayIcon",Quote(Path.Combine(Root,"ProxyGuard.exe")));key.SetValue("DisplayVersion",BuildInfo.Version);key.Flush();}
+            CleanupJournal();
+        }catch{Recover();throw;}
+    }
+    static void Fetch(){
+        if(Installed()!=Releases.Current)throw new IOException("Повторите проверку из установленной версии.");
+        var update=Releases.Check();if(update==null)return;
+        Directory.CreateDirectory(Cache);SafeDirectory(Cache);
+        string next=Path.Combine(Cache,"next.exe");File.Delete(next);Releases.DownloadVerified(update,next);
+        Process.Start(new ProcessStartInfo(next,"/apply"){UseShellExecute=false,WorkingDirectory=Root});
     }
     static void RemoveService(){
         using(var svc=new ServiceController(Service)){if(svc.Status!=ServiceControllerStatus.Stopped){if(svc.Status!=ServiceControllerStatus.StopPending)svc.Stop();svc.WaitForStatus(ServiceControllerStatus.Stopped,TimeSpan.FromSeconds(20));}}
@@ -57,6 +141,8 @@ public static class Setup {
             dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));dynamic link=shell.CreateShortcut(Menu);
             if(String.Equals((string)link.TargetPath,Path.Combine(Root,"ProxyGuard.exe"),StringComparison.OrdinalIgnoreCase))File.Delete(Menu);
         }
+        Recover();
+        if(Directory.Exists(Cache)){SafeDirectory(Cache);File.Delete(Path.Combine(Cache,"next.exe"));Directory.Delete(Cache,false);}
         foreach(string name in Files)File.Delete(Path.Combine(Root,name));
         if(!Application.ExecutablePath.Equals(SetupPath,StringComparison.OrdinalIgnoreCase))File.Delete(SetupPath);
         else if(!MoveFileEx(SetupPath,null,4))throw new IOException("Не удалось запланировать удаление деинсталлятора.");
@@ -64,11 +150,18 @@ public static class Setup {
         Registry.LocalMachine.DeleteSubKey(Key);
     }
     [STAThread]public static int Main(string[] args){
-        bool remove=args.Length==1&&args[0]=="/uninstall";try{
-            if(MessageBox.Show(remove?"Завершите Proxy Guard. Удалить приложение и службу?":"Установить Proxy Guard и фоновую службу маршрутизации?","Proxy Guard",MessageBoxButtons.YesNo)!=DialogResult.Yes)return 1;
-            if(remove)Uninstall();else Install();
-            MessageBox.Show(remove?"Программа удалена.":"Proxy Guard установлен. Откройте его через меню «Пуск».","Proxy Guard");return 0;
-        }catch(Exception e){MessageBox.Show(e.Message,"Proxy Guard",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
+        string mode=args.Length==1?args[0]:"";bool quiet=mode=="/apply"||mode=="/quiet";
+        try{using(var mutex=new Mutex(false,@"Global\ProxyGuard.Setup.v2")){
+            try{if(!mutex.WaitOne(30000))throw new IOException("Другая установка уже выполняется.");}catch(AbandonedMutexException){}
+            try{
+                if(mode=="/fetch"){Fetch();return 0;}
+                bool remove=mode=="/uninstall";var current=Installed();
+                if(!quiet&&MessageBox.Show(remove?"Удалить Proxy Guard и службу?":current==null?"Установить Proxy Guard?":"Обновить Proxy Guard до "+BuildInfo.Version+" и закрыть открытый сеанс?","Proxy Guard",MessageBoxButtons.YesNo)!=DialogResult.Yes)return 1;
+                if(remove){CloseWindows(false);Recover();Uninstall();}else if(current!=null)Upgrade(mode=="/apply");else if(mode=="/apply")throw new IOException("Установка не найдена.");else Install();
+                if(!quiet||mode=="/apply"&&Environment.UserInteractive)MessageBox.Show(remove?"Программа удалена.":"Proxy Guard "+BuildInfo.Version+" установлен. Откройте приложение через «Пуск».","Proxy Guard");
+                return 0;
+            }finally{mutex.ReleaseMutex();}
+        }}catch(Exception e){if(!quiet||Environment.UserInteractive&&mode=="/apply")MessageBox.Show(e.Message,"Proxy Guard",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
     }
 }
 }

@@ -26,6 +26,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Service IPC test failed' }
             Stop-Service ProxyGuardRoute -ErrorAction Stop
           } finally { sc.exe delete ProxyGuardRoute }
+      - name: Upgrade from 0.1.1 and recover from a locked file
+        shell: powershell
+        run: ./tests/Upgrade.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64

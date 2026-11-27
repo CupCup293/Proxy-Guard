@@ -30,6 +30,19 @@ class Tests {
             catch(IOException e){denied=e.Message.Contains("Маршрут к прокси");}
             Assert(denied);Console.WriteLine("PASS authenticated Windows service IPC rejects unconfirmed route");return;
         }
+        Test("release selection rejects draft, malformed, old and incomplete assets",delegate{
+            var asset=new ReleaseAsset{name=Releases.FileName,size=3,state="uploaded",digest="sha256:"+new string('0',64)};
+            var candidates=new[]{"v0.1.1","v0.2.1","v0.3.0","v1.0.0","v10.0.0","../v2.0.0"}.Select(tag=>new Release{tag_name=tag,assets=new[]{asset}}).ToArray();
+            candidates[3].draft=true;candidates[4].assets=new ReleaseAsset[0];
+            Assert(Releases.Select(candidates,new Version(0,2,0)).tag_name=="v0.3.0");
+            Assert(Releases.Select(candidates,new Version(0,3,0))==null);
+        });
+        Test("installer digest and size required",delegate{
+            var asset=new ReleaseAsset{size=3,digest="sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"};
+            Releases.Verify(new MemoryStream(Encoding.ASCII.GetBytes("abc")),asset);
+            Reject(delegate{Releases.Verify(new MemoryStream(Encoding.ASCII.GetBytes("abd")),asset);});
+            asset.size=4;Reject(delegate{Releases.Verify(new MemoryStream(Encoding.ASCII.GetBytes("abc")),asset);});
+        });
         Test("unknown tunnel blocks before any socket",delegate{Reject(delegate{Route.Confirm(P("HTTP"));});});
         Test("reject loopback, IPv6, DNS proxy endpoints",delegate{foreach(var addr in new[]{"::1","127.0.0.1","proxy.invalid","224.0.0.1"}){var p=P("HTTP");p.Address=addr;Reject(p.Validate);}});
         Test("header injection rejected",delegate{Reject(delegate{Wire.Host("host\r\nProxy: evil");});});
