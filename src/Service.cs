@@ -35,7 +35,11 @@ public sealed class GuardService:ServiceBase {
         try{KeyValuePair<Socket,Profile>[] copy;lock(gate)copy=active.ToArray();
             foreach(var group in copy.GroupBy(x=>x.Value.Adapter+"|"+x.Value.Address)){
                 try{var r=Route.Confirm(group.First().Value);
-                    foreach(var pair in group)if(!((System.Net.IPEndPoint)pair.Key.LocalEndPoint).Address.Equals(r.Source))pair.Key.Dispose();
+                    foreach(var pair in group){
+                        try{var local=pair.Key.LocalEndPoint as System.Net.IPEndPoint;
+                            if(local!=null&&!local.Address.Equals(r.Source))pair.Key.Dispose();
+                        }catch(ObjectDisposedException){}
+                    }
                 }catch{foreach(var pair in group)pair.Key.Dispose();}
             }
         }finally{Interlocked.Exchange(ref checking,0);}
@@ -46,6 +50,7 @@ public sealed class GuardService:ServiceBase {
         sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid,null),PipeAccessRights.FullControl,AccessControlType.Deny));
         sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null),PipeAccessRights.FullControl,AccessControlType.Allow));
         sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.InteractiveSid,null),PipeAccessRights.ReadWrite,AccessControlType.Allow));
+        sec.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid,null),PipeAccessRights.ReadWrite,AccessControlType.Allow));
         while(!stopping){
             NamedPipeServerStream p=null;
             try{

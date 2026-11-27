@@ -82,13 +82,14 @@ public sealed class Session:IDisposable {
     public void Resume(){lock(gate){if(!live||permit!=null)return;Verified();var token=Guid.NewGuid().ToString("N");var data=Encoding.ASCII.GetBytes(token);Mail.Publish(Path.Combine(control,"permit"),data,0,data.Length);permit=token;}}
     public void Pause(){lock(gate){permit=null;foreach(var p in pipes)p.Dispose();pipes.Clear();File.Delete(Path.Combine(control,"permit"));}}
     void Poll(){
-        var age=Stopwatch.StartNew();var pulse=Stopwatch.StartNew();
+        var age=Stopwatch.StartNew();var pulse=Stopwatch.StartNew();var cleanup=Stopwatch.StartNew();
         try{while(live){
             if(Enabled&&(Stopwatch.GetTimestamp()-Interlocked.Read(ref verified))/(double)Stopwatch.Frequency>18)throw new IOException("Истёк срок проверки соединения.");
             if(File.Exists(Path.Combine(dir,"error")))throw new IOException(Encoding.UTF8.GetString(Mail.Load(Path.Combine(dir,"error"),2048)));
             if(File.Exists(Path.Combine(dir,"ended")))throw new IOException("Firefox завершён.");
             if(!Ready&&age.Elapsed.TotalMinutes>3)throw new IOException("Тайм-аут запуска Sandbox.");
             if(pulse.ElapsedMilliseconds>=500){File.SetLastWriteTimeUtc(Path.Combine(control,"lease"),DateTime.UtcNow);pulse.Restart();}
+            if(cleanup.Elapsed.TotalSeconds>=10){CleanFinished();cleanup.Restart();}
             foreach(var file in Directory.EnumerateFiles(dir,"*.open").Take(64)){
                 Guid id;if(!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file),"N",out id))continue;
                 byte[] req=Mail.Load(file,2048);File.Delete(file);
@@ -96,6 +97,13 @@ public sealed class Session:IDisposable {
             }
             Thread.Sleep(15);
         }}catch(Exception e){Failure=e.Message;}finally{Dispose();}
+    }
+    void CleanFinished(){
+        foreach(var end in Directory.EnumerateFiles(dir,"*.hend")){
+            Guid id;if(!Guid.TryParseExact(Path.GetFileNameWithoutExtension(end),"N",out id))continue;
+            if(!File.Exists(Path.Combine(dir,id.ToString("N")+".gend")))continue;
+            foreach(var f in Directory.EnumerateFiles(dir,id.ToString("N")+".*"))try{File.Delete(f);}catch(IOException){}
+        }
     }
     void Serve(string id,byte[] request){
         NamedPipeClientStream pipe=null;

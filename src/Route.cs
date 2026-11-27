@@ -39,6 +39,9 @@ public sealed class Route {
     public static Route Confirm(Profile p) {
         p.Validate();
         var r=Available().FirstOrDefault(x=>String.Equals(x.Id,p.Adapter,StringComparison.OrdinalIgnoreCase));
+        var endpoint=IPAddress.Parse(p.Address);
+        if(NetworkInterface.GetAllNetworkInterfaces().Any(n=>n.GetIPProperties().UnicastAddresses.Any(a=>a.Address.Equals(endpoint))))
+            throw new IOException("Адрес прокси принадлежит этому компьютеру.");
         uint index;
         if(r==null || GetBestInterface(BitConverter.ToUInt32(IPAddress.Parse(p.Address).GetAddressBytes(),0),out index)!=0 || index!=r.Index)
             throw new IOException("Маршрут к прокси через выбранный VPN не подтверждён.");

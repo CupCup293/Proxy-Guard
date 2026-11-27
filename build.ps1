@@ -15,7 +15,7 @@ Copy-Item policies.json build -Force
 $resources=@('/win32manifest:setup.manifest')
 foreach($file in 'ProxyGuard.exe','RouteService.exe','Guest.exe','policies.json'){$resources+="/resource:build\$file,$file"}
 Compile ProxyGuard-Setup-x64 winexe @('src\Setup.cs') $resources
-Compile Tests exe ($net+@('src\Mail.cs','tests\Tests.cs'))
+Compile Tests exe ($net+@('src\Mail.cs','src\Session.cs','tests\Tests.cs'))
 & .\build\Tests.exe
 if($LASTEXITCODE -ne 0){throw 'Tests failed'}
 $sum=(Get-FileHash build\ProxyGuard-Setup-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()

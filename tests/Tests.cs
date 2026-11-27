@@ -23,7 +23,13 @@ class Tests {
         public override void Flush(){}public override void SetLength(long n){throw new NotSupportedException();}public override long Seek(long n,SeekOrigin o){throw new NotSupportedException();}
     }
     static Profile P(string proto){return new Profile{Address="192.0.2.10",Adapter=Guid.NewGuid().ToString(),Protocol=proto,Port=1080};}
-    public static void Main(){
+    public static void Main(string[] args){
+        if(args.Length==1&&args[0]=="--service"){
+            bool denied=false;
+            try{using(var pipe=Client.Connect(P("HTTP"),"test.invalid",443,null)){}}
+            catch(IOException e){denied=e.Message.Contains("Маршрут к прокси");}
+            Assert(denied);Console.WriteLine("PASS authenticated Windows service IPC rejects unconfirmed route");return;
+        }
         Test("unknown tunnel blocks before any socket",delegate{Reject(delegate{Route.Confirm(P("HTTP"));});});
         Test("reject loopback, IPv6, DNS proxy endpoints",delegate{foreach(var addr in new[]{"::1","127.0.0.1","proxy.invalid","224.0.0.1"}){var p=P("HTTP");p.Address=addr;Reject(p.Validate);}});
         Test("header injection rejected",delegate{Reject(delegate{Wire.Host("host\r\nProxy: evil");});});
@@ -42,7 +48,39 @@ class Tests {
         Test("guest rejects UDP and IPv6 requests",delegate{foreach(var h in new[]{new byte[]{5,1,0,5,3,0,1},new byte[]{5,1,0,5,1,0,4}})Reject(delegate{string host;int port;Wire.SocksRequest(new Script(h),out host,out port);});});
         Test("framing refuses oversized and truncated IPC",delegate{foreach(var b in new[]{new byte[]{255,255},new byte[]{0,3,1}})Reject(delegate{Wire.Frame(new MemoryStream(b));});});
         Test("cross-boundary byte stream, revocation, new epoch",MailTest);
+        Test("established TCP stream closes when GUI IPC disappears",delegate{BridgeLoss(true);});
+        Test("established IPC stream closes when upstream proxy disappears",delegate{BridgeLoss(false);});
+        Test("reject local VPN endpoint",delegate{
+            var address=System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces().SelectMany(n=>n.GetIPProperties().UnicastAddresses)
+                .Select(x=>x.Address).First(ip=>ip.AddressFamily==AddressFamily.InterNetwork&&!IPAddress.IsLoopback(ip)&&ip.GetAddressBytes()[0]!=169);
+            var p=P("HTTP");p.Address=address.ToString();bool denied=false;
+            try{Route.Confirm(p);}catch(IOException e){denied=e.Message.Contains("этому компьютеру");}
+            Assert(denied);
+        });
+        Test("TLS proxy refuses plaintext peer",delegate{
+            var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
+            try{var peer=Task.Run(delegate{using(var socket=listener.AcceptTcpClient()){var s=socket.GetStream();Wire.Byte(s);Wire.Send(s,Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\n\r\n"));}});
+                using(var c=new TcpClient()){c.Connect((IPEndPoint)listener.LocalEndpoint);bool denied=false;
+                    try{Upstream.Open(c.GetStream(),P("HTTPS"),"a.invalid",443,"");}catch(IOException){denied=true;}catch(System.Security.Authentication.AuthenticationException){denied=true;}
+                    Assert(denied&&peer.Wait(3000));}
+            }finally{listener.Stop();}
+        });
         Console.WriteLine(count+" tests passed");
+    }
+    static void BridgeLoss(bool cutClient){
+        var l=new TcpListener(IPAddress.Loopback,0);l.Start();
+        try{using(var front=new TcpClient())using(var back=new TcpClient()){
+            front.Connect((IPEndPoint)l.LocalEndpoint);using(var a=l.AcceptTcpClient()){
+                back.Connect((IPEndPoint)l.LocalEndpoint);using(var b=l.AcceptTcpClient()){
+                    var pump=Task.Run(delegate{Wire.Bridge(a.GetStream(),b.GetStream());});
+                    front.ReceiveTimeout=back.ReceiveTimeout=3000;
+                    Wire.Send(front.GetStream(),new byte[]{7});Assert(Wire.Byte(back.GetStream())==7);
+                    Wire.Send(back.GetStream(),new byte[]{9});Assert(Wire.Byte(front.GetStream())==9);
+                    var closed=cutClient?front:back;var remaining=cutClient?back:front;closed.Close();
+                    Assert(pump.Wait(3000));Assert(remaining.GetStream().ReadByte()==-1);
+                }
+            }
+        }}finally{l.Stop();}
     }
     static void MailTest(){
         string d=Path.Combine(Path.GetTempPath(),"ProxyGuard-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(d);

@@ -22,6 +22,8 @@ jobs:
           try {
             Start-Service ProxyGuardRoute -ErrorAction Stop
             if ((Get-Service ProxyGuardRoute).Status -ne 'Running') { throw 'Service did not start' }
+            & .\build\Tests.exe --service
+            if ($LASTEXITCODE -ne 0) { throw 'Service IPC test failed' }
             Stop-Service ProxyGuardRoute -ErrorAction Stop
           } finally { sc.exe delete ProxyGuardRoute }
       - uses: actions/upload-artifact@v4

@@ -35,7 +35,7 @@ public static class Setup {
             Sc("start "+Service);
             using(var svc=new ServiceController(Service))svc.WaitForStatus(ServiceControllerStatus.Running,TimeSpan.FromSeconds(15));
             using(var key=Registry.LocalMachine.CreateSubKey(Key)){
-                registered=true;key.SetValue("DisplayName","Proxy Guard");key.SetValue("DisplayVersion","0.1.0");key.SetValue("InstallLocation",Root);key.SetValue("UninstallString",Quote(SetupPath)+" /uninstall");
+                registered=true;key.SetValue("DisplayName","Proxy Guard");key.SetValue("DisplayVersion","0.1.1");key.SetValue("InstallLocation",Root);key.SetValue("UninstallString",Quote(SetupPath)+" /uninstall");
             }
             dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));dynamic link=shell.CreateShortcut(Menu);
             link.TargetPath=Path.Combine(Root,"ProxyGuard.exe");link.WorkingDirectory=Root;link.Save();shortcut=true;
@@ -53,7 +53,11 @@ public static class Setup {
         using(var svc=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\"+Service)){
             if(svc!=null){if(!String.Equals(Convert.ToString(svc.GetValue("ImagePath")),Quote(Bin),StringComparison.OrdinalIgnoreCase))throw new IOException("Путь службы изменён.");RemoveService();}
         }
-        File.Delete(Menu);foreach(string name in Files)File.Delete(Path.Combine(Root,name));
+        if(File.Exists(Menu)){
+            dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));dynamic link=shell.CreateShortcut(Menu);
+            if(String.Equals((string)link.TargetPath,Path.Combine(Root,"ProxyGuard.exe"),StringComparison.OrdinalIgnoreCase))File.Delete(Menu);
+        }
+        foreach(string name in Files)File.Delete(Path.Combine(Root,name));
         if(!Application.ExecutablePath.Equals(SetupPath,StringComparison.OrdinalIgnoreCase))File.Delete(SetupPath);
         else if(!MoveFileEx(SetupPath,null,4))throw new IOException("Не удалось запланировать удаление деинсталлятора.");
         if(Directory.GetFileSystemEntries(Root).Length==0)Directory.Delete(Root);else MoveFileEx(Root,null,4);
